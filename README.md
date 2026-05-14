@@ -68,23 +68,41 @@ Starting Grok Desktop MCP on http://127.0.0.1:3002 ...
 
 Leave that running.
 
-## Expose it with cloudflared (recommended)
+## Expose it with Tailscale Funnel (recommended)
+
+The MCP protocol speaks over Server-Sent Events (SSE), which **Tailscale Funnel
+handles cleanly but Cloudflare Quick Tunnel does NOT** — Cloudflare buffers the
+SSE stream and Grok times out before it can discover any tools. If you don't
+already have Tailscale, install it from [tailscale.com/download](https://tailscale.com/download)
+(macOS app, free for personal use), sign in, and enable Funnel on your account.
+
+Then expose the server with a stable subpath:
+
+```bash
+# Start the server with the funnel subpath prefix
+MCP_FUNNEL_PREFIX=/desktop ./run.sh
+```
 
 In another terminal:
 
 ```bash
-brew install cloudflared
-cloudflared tunnel --url http://localhost:3002
+tailscale funnel --bg --set-path /desktop http://localhost:3002
 ```
 
-cloudflared prints a public HTTPS URL like:
-
-```
-https://random-words-here.trycloudflare.com
-```
+Your URL becomes `https://<your-mac>.<tailnet>.ts.net/desktop/sse`. Stable
+across restarts, scoped to your Tailscale identity.
 
 **This URL is your access control.** Anyone who learns it can control your Mac.
 Treat it like an SSH key.
+
+## Cloudflare Quick Tunnel (NOT recommended for Grok)
+
+The setup agent originally tried `cloudflared tunnel --url http://localhost:3002`
+because it's a one-line public tunnel with no signup. It works fine for
+regular HTTP, but Cloudflare's edge buffers SSE streams long enough that
+Grok's MCP client gives up before tools are discovered. If you must use it,
+expect intermittent "no tools found" errors. Tailscale Funnel is the
+reliable path.
 
 ## Add to Grok
 
@@ -100,26 +118,6 @@ Test in a fresh Grok chat:
 > Take a screenshot and tell me what app is in front.
 
 Grok should call `screenshot`, look at the result, and answer.
-
-## Alternative: Tailscale Funnel
-
-If you already use Tailscale and have Funnel enabled on your account:
-
-```bash
-# Start the server with the funnel subpath prefix
-MCP_FUNNEL_PREFIX=/desktop ./run.sh
-```
-
-Then in your Tailscale admin console or via `tailscale funnel`:
-
-```bash
-tailscale funnel --bg --set-path /desktop http://localhost:3002
-```
-
-Your URL becomes `https://<your-mac>.<tailnet>.ts.net/desktop/sse`.
-
-Tailscale Funnel gives you a stable URL across restarts (cloudflared Quick
-Tunnel rotates on every restart).
 
 ## Available tools
 

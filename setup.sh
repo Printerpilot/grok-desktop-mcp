@@ -146,28 +146,57 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 
-# ---------- 7. Cloudflare Quick Tunnel ----------
+# ---------- 7. Public tunnel ----------
 
-step "Step 7 / 7  Cloudflare Quick Tunnel"
-pkill -f "cloudflared tunnel.*$SERVER_PORT" 2>/dev/null || true
-nohup cloudflared tunnel --url "http://localhost:$SERVER_PORT" --no-autoupdate > "$LOG_DIR/cloudflared.log" 2>&1 &
-TUNNEL_PID=$!
-echo "  cloudflared pid: $TUNNEL_PID"
+step "Step 7 / 7  Public tunnel (Tailscale recommended)"
 
-# Wait for the public URL
-TUNNEL_URL=""
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  TUNNEL_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG_DIR/cloudflared.log" 2>/dev/null | head -1)
-  if [ -n "$TUNNEL_URL" ]; then break; fi
-  sleep 1
+# Detect whether Tailscale Funnel is available. The MCP protocol speaks over
+# Server-Sent Events (SSE), and Cloudflare Quick Tunnel buffers SSE streams
+# in a way that breaks Grok's tool discovery. Tailscale Funnel handles SSE
+# correctly. If the user has Tailscale installed AND funnel-capable, we use
+# that. Otherwise we fall through to cloudflared with a warning.
+TS_CLI=""
+for candidate in /Applications/Tailscale.app/Contents/MacOS/Tailscale /opt/homebrew/bin/tailscale /usr/local/bin/tailscale; do
+  if [ -x "$candidate" ]; then TS_CLI="$candidate"; break; fi
 done
 
-if [ -z "$TUNNEL_URL" ]; then
-  dialog "The Cloudflare tunnel didn't come up in time. Check $LOG_DIR/cloudflared.log and try again." stop
+if [ -n "$TS_CLI" ] && "$TS_CLI" status >/dev/null 2>&1; then
+  dialog "Tailscale detected — we'll use Tailscale Funnel for a stable URL that works correctly with MCP-over-SSE.
+
+If this is your first time using Funnel, you may need to enable it for your account at https://login.tailscale.com/admin/acls (HTTPS + Funnel)."
+
+  # Restart the server with the /desktop subpath prefix so emitted URLs match
+  pkill -f "python.*$INSTALL_DIR/server.py" 2>/dev/null || true
+  MCP_FUNNEL_PREFIX=/desktop nohup python "$INSTALL_DIR/server.py" > "$LOG_DIR/server.log" 2>&1 &
+  sleep 3
+
+  "$TS_CLI" funnel --bg --set-path /desktop "http://localhost:$SERVER_PORT" > "$LOG_DIR/tailscale-funnel.log" 2>&1 || true
+  TAILNET_HOST=$("$TS_CLI" status --json 2>/dev/null | python -c "import sys,json; d=json.load(sys.stdin); print(d['Self']['DNSName'].rstrip('.'))" 2>/dev/null || echo "")
+  if [ -n "$TAILNET_HOST" ]; then
+    FULL_URL="https://${TAILNET_HOST}/desktop/sse"
+  else
+    FULL_URL=""
+  fi
+else
+  dialog "Tailscale not detected. Falling back to Cloudflare Quick Tunnel.
+
+NOTE: Cloudflare Quick Tunnel buffers SSE streams. Grok may report 'no tools found' or time out trying to discover tools. If that happens, install Tailscale from https://tailscale.com/download and re-run this setup — it will switch to Funnel automatically." caution
+
+  pkill -f "cloudflared tunnel.*$SERVER_PORT" 2>/dev/null || true
+  nohup cloudflared tunnel --url "http://localhost:$SERVER_PORT" --no-autoupdate > "$LOG_DIR/cloudflared.log" 2>&1 &
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    TUNNEL_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG_DIR/cloudflared.log" 2>/dev/null | head -1)
+    if [ -n "$TUNNEL_URL" ]; then break; fi
+    sleep 1
+  done
+  FULL_URL="${TUNNEL_URL}/sse"
+fi
+
+if [ -z "$FULL_URL" ]; then
+  dialog "The tunnel didn't come up. Check the logs in $LOG_DIR/ and re-run." stop
   exit 1
 fi
 
-FULL_URL="${TUNNEL_URL}/sse"
 echo "$FULL_URL" | pbcopy
 
 # ---------- Done ----------
